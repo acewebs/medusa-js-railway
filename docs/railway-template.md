@@ -272,7 +272,7 @@ less than they said.
 ## Using something other than a Railway bucket
 
 The S3 configuration is plain env, so any S3-compatible provider works:
-Cloudflare R2, AWS S3, or a MinIO you run yourself. Point `S3_BUCKET`,
+Cloudflare R2, AWS S3, or an S3 gateway you run yourself. Point `S3_BUCKET`,
 `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` at it
 on medusa-backend, medusa-worker and media-proxy.
 
@@ -280,7 +280,7 @@ on medusa-backend, medusa-worker and media-proxy.
 that serves public reads of its own, which R2 with a public bucket or a CDN domain
 does, does not need it: set `S3_FILE_URL` to that public base URL and delete the
 media-proxy service. Set `S3_FORCE_PATH_STYLE=true` for a provider that serves
-buckets as a path segment, such as MinIO. Nothing else changes.
+buckets as a path segment, which most self-hosted gateways do. Nothing else changes.
 
 One caveat worth knowing before choosing: `S3_FILE_URL` is written onto every
 product image as it is uploaded. Changing it later does not rewrite the rows that

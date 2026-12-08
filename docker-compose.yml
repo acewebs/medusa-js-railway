@@ -2,12 +2,26 @@
 # entrypoints, the worker's wait on the server, and the media proxy are all under
 # test locally. See docs/local-testing.md.
 #
-#   docker compose up -d                              Postgres, Redis, MinIO only
+#   docker compose up -d                              Postgres, Redis, bucket only
 #   docker compose --profile stack up -d --build      the whole topology
 
 name: medusa-railway
 
+# Shared by the backend, the worker and the media proxy, and overridable as a
+# block so the same stack can be pointed at a real bucket. See
+# docs/local-testing.md.
+x-s3-env: &s3-env
+  S3_BUCKET: ${S3_BUCKET:-medusa-media}
+  S3_ENDPOINT: ${S3_ENDPOINT:-http://bucket:9000}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-medusa}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-medusamedusa}
+  # Path style is what the local gateway serves. Railway buckets are virtual
+  # hosted, so this is false there.
+  S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+
 x-backend-env: &backend-env
+  <<: *s3-env
   DATABASE_URL: postgres://medusa:medusa@postgres:5432/medusa
   REDIS_URL: redis://default:medusa@redis:6379
   JWT_SECRET: ${JWT_SECRET:-local-jwt-secret}
@@ -20,14 +34,6 @@ x-backend-env: &backend-env
   MEDUSA_ADMIN_EMAIL: ${MEDUSA_ADMIN_EMAIL:-admin@example.com}
   MEDUSA_ADMIN_PASSWORD: ${MEDUSA_ADMIN_PASSWORD:-supersecret}
   SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
-  # MinIO, standing in for a Railway Storage Bucket. Path style is a local
-  # requirement: Railway buckets are virtual hosted.
-  S3_BUCKET: medusa-media
-  S3_ENDPOINT: http://minio:9000
-  S3_REGION: us-east-1
-  S3_ACCESS_KEY_ID: medusa
-  S3_SECRET_ACCESS_KEY: medusamedusa
-  S3_FORCE_PATH_STYLE: "true"
   # Where uploaded files are served from. Persisted onto products, so it has to
   # be the address a browser can reach, not the private one.
   S3_FILE_URL: ${S3_FILE_URL:-http://localhost:9300}
@@ -73,35 +79,40 @@ services:
       timeout: 5s
       retries: 10
 
-  # 9100, not 9000: Medusa owns 9000 and MinIO's default would collide.
-  minio:
-    image: minio/minio:latest
+  # Stands in for a Railway Storage Bucket. Railway's runs on Tigris and has no
+  # image anyone can run, so this is a filesystem-backed S3 gateway instead: real
+  # SigV4 against the same keys, and a bucket is just a directory under /data.
+  # MinIO was here until September 2026, when its Docker Hub images were pulled.
+  #
+  # 9100 on the host, not 9000: Medusa owns 9000.
+  bucket:
+    image: versity/versitygw:v1.12.0
     restart: unless-stopped
-    command: server /data --console-address ":9001"
+    # mkdir rather than an S3 CreateBucket, so there is no sidecar to sequence
+    # and nothing to repeat on a second boot.
+    entrypoint: ['/bin/sh', '-c', 'mkdir -p /data/${S3_BUCKET:-medusa-media} && exec versitygw posix /data']
     environment:
-      MINIO_ROOT_USER: medusa
-      MINIO_ROOT_PASSWORD: medusamedusa
+      ROOT_ACCESS_KEY: medusa
+      ROOT_SECRET_KEY: medusamedusa
+      VGW_PORT: ':9000'
+      VGW_HEALTH: /health
+      VGW_WEBUI_PORT: ':9001'
+      # The browser talks to the gateway on the published port. Left to itself
+      # the console offers the container's own address, which no browser on the
+      # host can reach, and every request from it fails.
+      VGW_WEBUI_GATEWAYS: http://localhost:${BUCKET_PORT:-9100}
+      VGW_WEBUI_ADMIN_GATEWAYS: http://localhost:${BUCKET_PORT:-9100}
+      VGW_CORS_ALLOW_ORIGIN: http://localhost:${BUCKET_CONSOLE_PORT:-9101}
     ports:
-      - '${MINIO_PORT:-9100}:9000'
-      - '${MINIO_CONSOLE_PORT:-9101}:9001'
+      - '${BUCKET_PORT:-9100}:9000'
+      - '${BUCKET_CONSOLE_PORT:-9101}:9001'
     volumes:
-      - miniodata:/data
+      - bucketdata:/data
     healthcheck:
-      test: ['CMD', 'mc', 'ready', 'local']
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://localhost:9000/health']
       interval: 5s
       timeout: 5s
       retries: 10
-
-  createbucket:
-    image: minio/mc:latest
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 medusa medusamedusa;
-      mc mb --ignore-existing local/medusa-media;
-      "
 
   media-proxy:
     profiles: ['stack']
@@ -110,16 +121,11 @@ services:
       dockerfile: docker/media-proxy.Dockerfile
     restart: unless-stopped
     depends_on:
-      createbucket:
-        condition: service_completed_successfully
+      bucket:
+        condition: service_healthy
     environment:
+      <<: *s3-env
       PORT: 9200
-      S3_BUCKET: medusa-media
-      S3_ENDPOINT: http://minio:9000
-      S3_REGION: us-east-1
-      S3_ACCESS_KEY_ID: medusa
-      S3_SECRET_ACCESS_KEY: medusamedusa
-      S3_FORCE_PATH_STYLE: 'true'
     ports:
       - '${MEDIA_PROXY_PORT:-9300}:9200'
 
@@ -137,8 +143,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      createbucket:
-        condition: service_completed_successfully
+      bucket:
+        condition: service_healthy
     environment:
       <<: *backend-env
       PORT: 9000
@@ -211,4 +217,4 @@ services:
 volumes:
   pgdata:
   redisdata:
-  miniodata:
+  bucketdata:

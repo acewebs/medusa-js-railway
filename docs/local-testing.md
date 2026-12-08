@@ -22,22 +22,33 @@ storefront are both compiled). Afterwards:
 | <http://localhost:9000/health> | backend health, what Railway's healthcheck hits |
 | <http://localhost:9000/app> | admin dashboard, `admin@example.com` / `supersecret` |
 | <http://localhost:8000> | storefront |
-| <http://localhost:9300> | media proxy, serving uploads out of MinIO |
-| <http://localhost:9101> | MinIO console, `medusa` / `medusamedusa` |
+| <http://localhost:9300> | media proxy, serving uploads out of the bucket |
+| <http://localhost:9101> | bucket browser, `medusa` / `medusamedusa` |
 
-`docker compose up -d` without the profile starts only Postgres, Redis and MinIO,
-which is what you want when running the apps from the host instead.
+`docker compose up -d` without the profile starts only Postgres, Redis and the
+bucket, which is what you want when running the apps from the host instead.
 
 Copy `.env.example` to `.env` to change ports or credentials. Every value in it is
 already the compose default, so an empty `.env` changes nothing.
 
-## Two local decisions worth knowing
+## Three local decisions worth knowing
 
 **Postgres is Railway's image, not the stock one.** Medusa enables SSL for any
 database URL that is not localhost, so against a plain `postgres:18` container
 every connection hangs for ten seconds and then fails, while the same code works
 on Railway. `ghcr.io/railwayapp-templates/postgres-ssl:18` serves TLS, so the path
 under test is the deployed one.
+
+**The bucket is a versitygw gateway, not MinIO.** MinIO's Docker Hub images were
+removed in September 2026, and `minio/minio:latest` now fails the pull outright.
+Railway's own buckets run on Tigris and there is no image to run locally, so the
+stand-in is `versity/versitygw`: a real SigV4 S3 service over a filesystem, where
+a bucket is a directory under `/data` and no sidecar has to create one. The one
+thing it cannot reproduce is addressing, which "Pointing it at a real bucket"
+below covers. A stack that predates the swap leaves a `medusa-railway_miniodata`
+volume behind, which `docker compose down -v` will not touch because the compose
+file no longer declares it: `docker volume rm medusa-railway_miniodata` to
+reclaim the space, and the local uploads in it go too.
 
 **The storefront uses host networking.** The starter reads a single backend URL
 and Next bakes it into the client bundle, so the browser and the storefront's own
@@ -124,7 +135,7 @@ break it from both ends:
 ```bash
 curl --limit-rate 200k --max-time 3 -o /dev/null http://localhost:9300/<key>   # client leaves
 curl --limit-rate 200k -o /dev/null http://localhost:9300/<key> &              # then, mid-stream:
-docker kill medusa-railway-minio-1
+docker kill medusa-railway-bucket-1
 ```
 
 The proxy has to survive both with `restarts=0` and keep answering `/_health`.
@@ -138,7 +149,7 @@ For an edit-and-reload loop, run the infrastructure in Docker and the apps on th
 host:
 
 ```bash
-docker compose up -d --wait            # Postgres, Redis, MinIO
+docker compose up -d --wait            # Postgres, Redis, bucket
 pnpm install
 pnpm --filter @dtc/backend dev         # :9000
 pnpm --filter @dtc/storefront dev      # :8000
@@ -159,3 +170,53 @@ cd apps/backend
 npx medusa db:migrate
 npx medusa exec ./src/scripts/bootstrap.ts
 ```
+
+## Pointing it at a real bucket
+
+The S3 settings are one block in `docker-compose.yml`, `x-s3-env`, shared by the
+backend, the worker and the media proxy. Setting any of them in `.env` moves all
+three onto a real bucket, writes included, so read the warning below first:
+
+```dotenv
+S3_BUCKET=…                            # the bucket's own globally unique name
+S3_ENDPOINT=https://t3.storageapi.dev
+S3_REGION=…
+S3_ACCESS_KEY_ID=…
+S3_SECRET_ACCESS_KEY=…
+S3_FORCE_PATH_STYLE=false
+```
+
+Railway's bucket page carries all five, and says whether that bucket is virtual
+hosted or one of the older path-style ones. Addressing is the reason to do this
+at all: it is the single thing the local gateway cannot reproduce, and
+`media-proxy/server.mjs` builds a different URL for each style.
+
+**Point the media proxy at it, not the backend.** The backend writes and deletes.
+A local admin session against a shared bucket uploads into it for real, and
+deleting a product image deletes the real object. The media proxy is GET and HEAD
+only, so scoping the override to that one service tests the remote path with
+nothing local able to write. Railway issues one credential pair per bucket and
+documents no read-only variant, so that GET-and-HEAD code path is the whole of
+the restriction, not the key:
+
+```yaml
+# docker-compose.override.yml, gitignored, picked up automatically
+services:
+  media-proxy:
+    environment:
+      S3_BUCKET: …
+      S3_ENDPOINT: https://t3.storageapi.dev
+      S3_REGION: …
+      S3_ACCESS_KEY_ID: …
+      S3_SECRET_ACCESS_KEY: …
+      S3_FORCE_PATH_STYLE: 'false'
+```
+
+Keys are the limit of what this proves: the proxy will serve objects that exist
+in the remote bucket, and the local database references keys that do not, unless
+it came from the same environment. Fetch a known key directly rather than
+expecting a local product page to render.
+
+If you do want the backend on a remote bucket too, take one from a PR preview
+environment, which Railway gives its own bucket and credentials, rather than the
+one the live store uploads to.

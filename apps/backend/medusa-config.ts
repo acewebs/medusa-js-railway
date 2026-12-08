@@ -101,8 +101,8 @@ const fileModules = S3_BUCKET
                 // No ACL header at all. Railway buckets reject one, and so does
                 // any S3 bucket with Block Public Access or BucketOwnerEnforced.
                 acl: false,
-                // MinIO locally. Railway buckets are virtual hosted, so this is
-                // false there.
+                // The local gateway serves buckets as a path segment. Railway
+                // buckets are virtual hosted, so this is false there.
                 ...(isTrue(process.env.S3_FORCE_PATH_STYLE)
                   ? { additional_client_config: { forcePathStyle: true } }
                   : {}),
