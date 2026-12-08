@@ -60,7 +60,7 @@ function objectUrl(key) {
   const path = [PREFIX, key].filter(Boolean).join('/')
 
   if (FORCE_PATH_STYLE) {
-    // MinIO and anything else serving buckets as a path segment.
+    // The local gateway, and anything else serving buckets as a path segment.
     return new URL(`${endpoint.origin}/${BUCKET}/${encodePath(path)}`)
   }
 

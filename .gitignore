@@ -39,6 +39,9 @@ yarn-error.log*
 **/.env.test.local
 **/.env.production.local
 
+# Local compose overrides, e.g. pointing the media proxy at a real bucket.
+docker-compose.override.yml
+
 # Turbo
 .turbo
 .vscode
